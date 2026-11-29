@@ -814,9 +814,9 @@ fn scan_row_schema_with_parsed_columns(
 ///   `synthesize_json` is true, stats output uses `COALESCE(add.stats, ToJson(add.stats_parsed))`
 ///   so that `ScanFile.stats` is populated even when the checkpoint lacks JSON stats
 ///   (writeStatsAsJson=false).
-/// - `has_json_stats`: Whether the input schema has `add.stats`. With typed stats and no
-///   synthesis, it is passed through when present (cached scan metadata keeps it) and nulled
-///   otherwise (a typed checkpoint read without JSON output omits it).
+/// - `has_json_stats`: Whether the input schema has `add.stats`. With typed stats and no synthesis,
+///   it is passed through when present (cached scan metadata keeps it) and nulled otherwise (a
+///   typed checkpoint read without JSON output omits it).
 /// - `skip_stats`: When true, replaces the stats column with a null literal, avoiding reads of the
 ///   JSON stats column in checkpoint parquet files.
 /// - `synthesize_json`: When false, disables the `ToJson(add.stats_parsed)` fallback regardless of

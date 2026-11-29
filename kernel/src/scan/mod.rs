@@ -906,13 +906,13 @@ impl Scan {
     /// # Parameters
     ///
     /// * `existing_version` - Table version the provided data was read from.
-    /// * `existing_data_schema` - Schema of every provided scan metadata batch. Passing a
-    ///   top-level `stats_parsed` column opts in to reusing it: when it has every stats column
-    ///   the scan needs, in types the scan can read, cached rows are not parsed again. Every
-    ///   non-null cached `stats_parsed` value must then equal what parsing that row's `stats`
-    ///   gives, and a null one is read as "no stats". Pass the column only when this holds for
-    ///   every batch (the JSON parse can null a whole batch); otherwise pass the plain scan row
-    ///   schema, and the cached rows' JSON stats are parsed as before.
+    /// * `existing_data_schema` - Schema of every provided scan metadata batch. Passing a top-level
+    ///   `stats_parsed` column opts in to reusing it: when it has every stats column the scan
+    ///   needs, in types the scan can read, cached rows are not parsed again. Every non-null cached
+    ///   `stats_parsed` value must then equal what parsing that row's `stats` gives, and a null one
+    ///   is read as "no stats". Pass the column only when this holds for every batch (the JSON
+    ///   parse can null a whole batch); otherwise pass the plain scan row schema, with each batch
+    ///   projected to it, and the cached rows' JSON stats are parsed as before.
     /// * `existing_data` - Existing processed scan metadata with all selection vectors applied.
     /// * `existing_predicate` - The predicate used by the previous scan.
     #[allow(unused)]
@@ -934,7 +934,12 @@ impl Scan {
                 existing_data,
             );
         }
-        self.scan_metadata_from_without_reuse(engine, existing_version, existing_data)
+        self.scan_metadata_from_without_reuse(
+            engine,
+            existing_version,
+            existing_data_schema,
+            existing_data,
+        )
     }
 
     /// [`Self::scan_metadata_from`] without reusing cached typed stats: the original replay, which
@@ -943,6 +948,7 @@ impl Scan {
         &self,
         engine: &dyn Engine,
         existing_version: Version,
+        existing_data_schema: SchemaRef,
         existing_data: impl IntoIterator<Item = Box<dyn EngineData>> + 'static,
     ) -> DeltaResult<Box<dyn Iterator<Item = DeltaResult<ScanMetadata>>>> {
         // TODO(#966): validate that the current predicate is compatible with the hint predicate.
@@ -959,7 +965,7 @@ impl Scan {
         // back into shape as we read it from the log. Since it is already reconciled data,
         // we treat it as if it originated from a checkpoint.
         let transform = engine.evaluation_handler().new_expression_evaluator(
-            scan_row_schema(),
+            existing_data_schema,
             get_scan_metadata_transform_expr(),
             restored_add_schema().clone().into(),
         )?;
@@ -1049,6 +1055,8 @@ impl Scan {
             return None;
         }
         let stats_schema = self.state_info.physical_stats_schema.as_ref()?;
+        // The plain scan row schema opts out: skip the leaf walk below.
+        existing_data_schema.field(STATS_PARSED_NAME)?;
         // Unlike a checkpoint read, which fills missing columns with nulls, the reuse transform
         // names each leaf, so a missing one would fail evaluation. The cached JSON may still have
         // it, so fall back to parsing instead.
@@ -1058,16 +1066,18 @@ impl Scan {
             .0
             .iter()
             .all(|column| existing_data_schema.contains_col(column.clone()));
+        if !has_all_leaves {
+            return None;
+        }
         // The compatibility helper expects checkpoint-shaped data, so nest the cached scan-row
         // schema under `add`, as log replay will see it.
         let checkpoint_shaped_existing_schema = schema_ref! {
             nullable ADD_NAME: (existing_data_schema.as_ref().clone()),
         };
-        (has_all_leaves
-            && LogSegment::schema_has_compatible_stats_parsed(
-                checkpoint_shaped_existing_schema.as_ref(),
-                stats_schema,
-            ))
+        LogSegment::schema_has_compatible_stats_parsed(
+            checkpoint_shaped_existing_schema.as_ref(),
+            stats_schema,
+        )
         .then(|| stats_schema.clone())
     }
 
@@ -1089,7 +1099,12 @@ impl Scan {
         if existing_version > self.snapshot.version()
             || matches!(log_segment.checkpoint_version, Some(v) if v > existing_version)
         {
-            return self.scan_metadata_from_without_reuse(engine, existing_version, existing_data);
+            return self.scan_metadata_from_without_reuse(
+                engine,
+                existing_version,
+                existing_data_schema,
+                existing_data,
+            );
         }
 
         // Log replay treats cached rows like checkpoint Add actions, where typed stats are nested

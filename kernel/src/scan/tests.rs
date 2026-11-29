@@ -673,7 +673,7 @@ fn test_scan_metadata_from_same_version() {
 /// the same files as a fresh scan. The cache comes from a struct-stats-only checkpoint, so it
 /// deliberately breaks the reuse contract (typed stats with null JSON): only reuse can prune, which
 /// shows which path ran. Opting out with the plain scan row schema parses the null JSON and keeps
-/// every file, though the batches still carry `stats_parsed`.
+/// every file.
 #[test_log::test]
 fn test_scan_metadata_from_reuses_cached_typed_stats_only_when_opted_in() {
     let path = fs::canonicalize(PathBuf::from(
@@ -722,7 +722,24 @@ fn test_scan_metadata_from_reuses_cached_typed_stats_only_when_opted_in() {
     };
     let replay = |opt_in: bool| -> Vec<String> {
         let (schema, data) = cache();
-        let schema = if opt_in { schema } else { scan_row_schema() };
+        // Opting out declares the plain scan row schema, so drop `stats_parsed` to match it.
+        let (schema, data) = if opt_in {
+            (schema, data)
+        } else {
+            let data = data
+                .into_iter()
+                .map(|data| {
+                    let batch = extract_record_batch(data.as_ref()).unwrap();
+                    let columns: Vec<usize> = scan_row_schema()
+                        .fields()
+                        .map(|field| batch.schema().index_of(field.name()).unwrap())
+                        .collect();
+                    let batch = batch.project(&columns).unwrap();
+                    Box::new(ArrowEngineData::from(batch)) as Box<dyn EngineData>
+                })
+                .collect();
+            (scan_row_schema(), data)
+        };
         let mut paths = Vec::new();
         for metadata in scan()
             .scan_metadata_from(engine.as_ref(), version, schema, data, None)
